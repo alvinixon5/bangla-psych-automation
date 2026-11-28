@@ -1,12 +1,14 @@
+import io
 import os
 import json
 import asyncio
 import random
 import subprocess
 import textwrap
+from urllib.parse import quote
 import requests
 import edge_tts
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from moviepy import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip, concatenate_videoclips
 
 from research_engine import generate_researched_package, ResearchedContentPackage
@@ -167,12 +169,22 @@ def get_bengali_font(size: int):
     return ImageFont.load_default()
 
 
+def get_english_badge_font(size: int):
+    badge_fonts = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for fp in badge_fonts:
+        if os.path.exists(fp):
+            return ImageFont.truetype(fp, size)
+    return ImageFont.load_default()
+
+
 def create_cinematic_subtitle_overlay(text: str, width: int, height: int, output_png: str):
     """3D ভিডিওর ওপর ডার্ক গ্রেডিয়েন্ট ভিনিয়েট এবং আধুনিক গ্লাস-কার্ড বাংলা সাবটাইটেল তৈরি করে"""
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # নিচের দিকে হালকা ডার্ক শ্যাডো গ্রেডিয়েন্ট যাতে 3D ব্যাকগ্রাউন্ডের ওপর লেখা স্পষ্ট পড়া যায়
     grad_start = int(height * 0.55)
     for y in range(grad_start, height):
         alpha = int(((y - grad_start) / (height - grad_start)) * 175)
@@ -227,46 +239,145 @@ def create_cinematic_subtitle_overlay(text: str, width: int, height: int, output
     img.save(output_png, "PNG")
 
 
-def create_thumbnail(hook_text: str, bg_video_path: str, output_jpg: str, width: int = 1080, height: int = 1920):
-    frame_img = Image.new("RGB", (width, height), (14, 16, 24))
+def _crop_and_resize_pil(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+    src_ratio = img.width / img.height
+    target_ratio = target_w / target_h
+    if src_ratio > target_ratio:
+        new_w = int(img.height * target_ratio)
+        left = (img.width - new_w) // 2
+        img = img.crop((left, 0, left + new_w, img.height))
+    else:
+        new_h = int(img.width / target_ratio)
+        top = (img.height - new_h) // 2
+        img = img.crop((0, top, img.width, top + new_h))
+    return img.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
+
+def generate_ai_3d_thumbnail_art(topic_slug: str, visual_hint: str, bg_video_path: str) -> Image.Image:
+    """Pollinations.ai থেকে ফ্রি হাই-কনট্রাস্ট 3D সাইকোলজি আর্ট তৈরি করে (ব্যর্থ হলে ভিডিও ফ্রেম ব্যাকআপ নেয়)"""
+    clean_topic = topic_slug.replace("-", " ").strip()
+    clean_hint = visual_hint.replace("3d", "").strip()
+    prompt = (
+        f"3D Blender Unreal Engine 5 cinematic render, dramatic dark human psychology art about {clean_topic}, "
+        f"{clean_hint}, glowing neural energy and mysterious hooded silhouette, strong cyan and warm gold rim lighting, "
+        f"centered focal subject in upper middle, dark moody background, hyper detailed 8k, no text, no letters, no watermark"
+    )
+    seed = random.randint(1000, 999999)
+    url = f"https://image.pollinations.ai/prompt/{quote(prompt)}?width=1080&height=1920&nologo=true&seed={seed}"
+
+    try:
+        res = requests.get(url, timeout=35)
+        if res.status_code == 200 and len(res.content) > 15000:
+            art_img = Image.open(io.BytesIO(res.content)).convert("RGB")
+            art_img = ImageEnhance.Contrast(art_img).enhance(1.15)
+            art_img = ImageEnhance.Color(art_img).enhance(1.12)
+            print("   [Thumbnail] ফ্রি AI 3D আর্টওয়ার্ক সফলভাবে তৈরি হয়েছে।")
+            return art_img
+    except Exception as e:
+        print(f"   [Thumbnail Warning] AI আর্ট তৈরিতে দেরি হওয়ায় ভিডিও ফ্রেম ব্যাকআপ নেওয়া হচ্ছে: {e}")
+
+    # ব্যাকআপ: প্রথম 3D ভিডিও ক্লিপের ফ্রেম থেকে হাই-কনট্রাস্ট বেস তৈরি
     if bg_video_path and os.path.exists(bg_video_path):
         try:
             clip = VideoFileClip(bg_video_path)
             frame = clip.get_frame(min(1.0, clip.duration / 2))
             clip.close()
-            raw_img = Image.fromarray(frame)
-            raw_ratio = raw_img.width / raw_img.height
-            target_ratio = width / height
-            if raw_ratio > target_ratio:
-                new_w = int(raw_img.height * target_ratio)
-                left = (raw_img.width - new_w) // 2
-                raw_img = raw_img.crop((left, 0, left + new_w, raw_img.height))
-            else:
-                new_h = int(raw_img.width / target_ratio)
-                top = (raw_img.height - new_h) // 2
-                raw_img = raw_img.crop((0, top, raw_img.width, top + new_h))
-            frame_img = raw_img.resize((width, height), Image.Resampling.LANCZOS)
+            fallback_img = Image.fromarray(frame).convert("RGB")
+            fallback_img = _crop_and_resize_pil(fallback_img, 1080, 1920)
+            fallback_img = ImageEnhance.Contrast(fallback_img).enhance(1.22)
+            return fallback_img
         except Exception:
             pass
 
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 125))
-    frame_img = Image.alpha_composite(frame_img.convert("RGBA"), overlay)
-    draw = ImageDraw.Draw(frame_img)
+    return Image.new("RGB", (1080, 1920), (14, 18, 28))
 
-    font = get_bengali_font(int(width * 0.085))
-    lines = textwrap.wrap(hook_text, width=14)
-    y_start = int(height * 0.40)
+
+def create_studio_thumbnail(base_art: Image.Image, hook_text: str, output_jpg: str, width: int = 1080, height: int = 1920):
+    """MrBeast-স্টাইল ফোকাল কম্পোজিশন, ভিনিয়েট এবং টু-টোন বাংলা টাইপোগ্রাফি দিয়ে প্রো থাম্বনেইল বানায়"""
+    canvas = _crop_and_resize_pil(base_art, width, height).convert("RGBA")
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # ওপরের ব্যাজের জন্য হালকা টপ গ্রেডিয়েন্ট
+    top_grad_end = int(height * 0.22)
+    for y in range(0, top_grad_end):
+        alpha = int(((top_grad_end - y) / top_grad_end) * 185)
+        draw.line([(0, y), (width, y)], fill=(6, 8, 14, alpha))
+
+    # নিচের বাংলা হুকের জন্য গভীর সিনেমাটিক বটম গ্রেডিয়েন্ট (মাঝের 3D সাবজেক্ট একদম পরিষ্কার থাকবে)
+    bot_grad_start = int(height * 0.48)
+    for y in range(bot_grad_start, height):
+        progress = (y - bot_grad_start) / (height - bot_grad_start)
+        alpha = min(235, int((progress ** 1.25) * 240))
+        draw.line([(0, y), (width, y)], fill=(6, 8, 14, alpha))
+
+    canvas = Image.alpha_composite(canvas, overlay)
+    draw = ImageDraw.Draw(canvas)
+
+    # সূক্ষ্ম সোনালি-নীল প্রিমিয়াম ফ্রেম বর্ডার
+    margin = 24
+    draw.rounded_rectangle(
+        [margin, margin, width - margin, height - margin],
+        radius=32,
+        outline=(255, 214, 10, 110),
+        width=3,
+    )
+
+    # টপ ক্যাটাগরি ব্যাজ: MIND DECODE • PSYCHOLOGY
+    badge_text = "MIND DECODE  •  PSYCHOLOGY"
+    badge_font = get_english_badge_font(int(width * 0.026))
+    b_bbox = draw.textbbox((0, 0), badge_text, font=badge_font)
+    bw = b_bbox[2] - b_bbox[0]
+    bh = b_bbox[3] - b_bbox[1]
+    b_pad_x, b_pad_y = 32, 14
+    bx1 = (width - (bw + b_pad_x * 2)) // 2
+    by1 = int(height * 0.065)
+    bx2 = bx1 + bw + b_pad_x * 2
+    by2 = by1 + bh + b_pad_y * 2
+
+    draw.rounded_rectangle(
+        [bx1, by1, bx2, by2],
+        radius=30,
+        fill=(12, 16, 26, 215),
+        outline=(0, 220, 255, 160),
+        width=2,
+    )
+    draw.text((bx1 + b_pad_x, by1 + b_pad_y - 2), badge_text, font=badge_font, fill=(130, 240, 255, 255))
+
+    # টু-টোন বড় বাংলা হুক টাইপোগ্রাফি (সাদা + উজ্জ্বল হলুদ হাইলাইট)
+    clean_hook = hook_text.strip() if hook_text else "মনের গোপন রহস্য"
+    font = get_bengali_font(int(width * 0.095))
+    lines = textwrap.wrap(clean_hook, width=13)
+    if not lines:
+        lines = [clean_hook]
+
+    line_metrics = []
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=font)
-        w = bbox[2] - bbox[0]
-        h = bbox[3] - bbox[1]
-        x = (width - w) // 2
-        draw.text((x + 4, y_start + 4), line, font=font, fill=(0, 0, 0, 230))
-        draw.text((x, y_start), line, font=font, fill=(255, 220, 90, 255))
-        y_start += h + 28
+        line_metrics.append((line, bbox[2] - bbox[0], bbox[3] - bbox[1]))
 
-    frame_img.convert("RGB").save(output_jpg, "JPEG", quality=92)
+    line_gap = int(width * 0.032)
+    total_h = sum(h for _, _, h in line_metrics) + line_gap * (len(line_metrics) - 1)
+    y_cursor = int(height * 0.72) - (total_h // 2)
+
+    for idx, (line, lw, lh) in enumerate(line_metrics):
+        x = (width - lw) // 2
+        # প্রথম লাইন সাদা এবং মূল পাঞ্চলাইন উজ্জ্বল সোনালি রঙের হবে
+        if len(line_metrics) == 1 or idx >= len(line_metrics) - 1:
+            text_color = (255, 214, 10, 255)   # উজ্জ্বল গোল্ড-ইয়েলো
+        else:
+            text_color = (255, 255, 255, 255)  # ধবধবে সাদা
+
+        # গাঢ় ড্রপ শ্যাডো ও আউটলাইন যাতে যেকোনো ব্যাকগ্রাউন্ডে লেখা ঝকঝকে দেখায়
+        for dx in (-4, 0, 4):
+            for dy in (-4, 0, 4):
+                if dx != 0 or dy != 0:
+                    draw.text((x + dx, y_cursor + dy), line, font=font, fill=(0, 0, 0, 235))
+        draw.text((x + 6, y_cursor + 8), line, font=font, fill=(0, 0, 0, 245))
+        draw.text((x, y_cursor), line, font=font, fill=text_color)
+        y_cursor += lh + line_gap
+
+    canvas.convert("RGB").save(output_jpg, "JPEG", quality=94)
 
 
 def fit_clip_to_canvas(clip: VideoFileClip, target_w: int, target_h: int, duration: float) -> VideoFileClip:
@@ -353,12 +464,18 @@ def main():
             "mp4": scene_mp4,
             "duration": padded_duration,
             "screen_text": scene.screen_text,
+            "query": scene.pixabay_query,
         })
         audio_clip.close()
 
-    print("৩. কাস্টম থাম্বনেইল এবং BGM প্রস্তুত হচ্ছে...")
+    print("৩. স্টুডিও-মানের AI 3D থাম্বনেইল এবং BGM প্রস্তুত হচ্ছে...")
+    base_art = generate_ai_3d_thumbnail_art(
+        pkg.topic_slug,
+        scene_assets[0]["query"],
+        scene_assets[0]["mp4"],
+    )
     thumb_yt_path = os.path.join(TEMP_DIR, "thumb_yt.jpg")
-    create_thumbnail(pkg.thumbnail_hook, scene_assets[0]["mp4"], thumb_yt_path, 1080, 1920)
+    create_studio_thumbnail(base_art, pkg.thumbnail_hook, thumb_yt_path, 1080, 1920)
 
     bgm_path = os.path.join(TEMP_DIR, "soft_bgm.mp3")
     has_bgm = download_lofi_bgm(bgm_path)
@@ -371,9 +488,9 @@ def main():
         clips_to_concat = []
         opened_resources = []
 
-        # ভিডিওর শুরুতে ০.৪ সেকেন্ডের কাস্টম থাম্বনেইল কভার কার্ড যুক্ত করা হচ্ছে
+        # ভিডিওর শুরুতে ০.৪ সেকেন্ডের স্টুডিও থাম্বনেইল কভার কার্ড যুক্ত করা হচ্ছে
         variant_thumb = os.path.join(TEMP_DIR, f"thumb_{variant_key}.jpg")
-        create_thumbnail(pkg.thumbnail_hook, scene_assets[0]["mp4"], variant_thumb, w, h)
+        create_studio_thumbnail(base_art, pkg.thumbnail_hook, variant_thumb, w, h)
         intro_thumb_clip = ImageClip(variant_thumb).with_duration(0.4)
         clips_to_concat.append(intro_thumb_clip)
 
