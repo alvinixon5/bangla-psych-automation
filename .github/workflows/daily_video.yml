@@ -1,11 +1,6 @@
-name: Mind Decode Bangla - 2x Daily Video Automation
+name: Mind Decode Bangla - 1-Click Auto Publish
 
 on:
-  schedule:
-    # দুপুর ২:১৭টা বাংলাদেশ সময় (08:17 UTC)
-    - cron: '17 8 * * *'
-    # রাত ৮:১৭টা বাংলাদেশ সময় (14:17 UTC)
-    - cron: '17 14 * * *'
   workflow_dispatch:
 
 permissions:
@@ -39,7 +34,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Video Generation & Multi-Platform Upload
+      - name: Run 1-Click Video Generation & Auto Upload
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -49,16 +44,6 @@ jobs:
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_ACCESS_TOKEN: ${{ secrets.FB_ACCESS_TOKEN }}
         run: python main.py
-
-      - name: Upload Generated Thumbnail & Videos as Artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mind-decode-media-${{ github.run_number }}
-          path: |
-            temp/thumb_yt.jpg
-            temp/video_fb.mp4
-          retention-days: 3
 
       - name: Save Updated History & Queue
         run: |
